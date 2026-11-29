@@ -81,6 +81,7 @@ struct Transpiler {
     exportedSymbols:   []string
     exportedJSNames:   []string
     hasMainFn:         bool
+    mainTakesArgs:     bool
     multiFileMode:     bool
 }
 
@@ -121,6 +122,7 @@ fn newTranspiler(cfg: config.Config, outFileName: string) -> Transpiler {
         exportedSymbols:     emptyExports,
         exportedJSNames:     emptyExportJS,
         hasMainFn:           false,
+        mainTakesArgs:       false,
         multiFileMode:       !cfg.bundle
     }
 }
@@ -1851,6 +1853,9 @@ fn emitFunctionDecl(t: *Transpiler, stmt: ast.Stmt, forcedJSName: string, prepen
 
     if str.Equal(d.fnName, "main") {
         t.hasMainFn = true
+        if len(d.fnParams) > 0 {
+            t.mainTakesArgs = true
+        }
     }
 
     t.localIsFloat = make(map[string]bool)
@@ -2225,6 +2230,15 @@ fn emitTopLevelDecl(t: *Transpiler, stmt: ast.Stmt) {
 }
 
 // wrapModuleFormat wraps the generated body JS in the requested output format
+// mainArgsExpr returns the argument text for the emitted main() call —
+// "os_Args()" when the program declares fn main(args: []string), else empty.
+fn mainArgsExpr(t: *Transpiler) -> string {
+    if t.mainTakesArgs {
+        return "os_Args()"
+    }
+    return ""
+}
+
 // ("esm", "cjs", "iife", "umd", or "script") and appends main() invocation and exports.
 fn wrapModuleFormat(t: *Transpiler, bodyJS: string, includeMainCall: bool) -> string {
     fmtName := t.cfg.format
@@ -2256,7 +2270,7 @@ fn wrapModuleFormat(t: *Transpiler, bodyJS: string, includeMainCall: bool) -> st
         }
         str.Write(&sb, bodyJS)
         if includeMainCall && t.cfg.autoRunMain && t.hasMainFn {
-            str.Write(&sb, "\nif (typeof main === \"function\") { main(); }\n")
+            str.Write(&sb, str.Concat("\nif (typeof main === \"function\") { main(", str.Concat(mainArgsExpr(t), "); }\n")))
         }
         if len(cjsPairs) > 0 && str.Len(t.cfg.globalName) > 0 {
             str.Write(&sb, str.Concat("__global[", str.Concat(escapeJSString(t.cfg.globalName), str.Concat("] = { ", str.Concat(str.Join(cjsPairs, ", "), " };\n")))))
@@ -2278,7 +2292,7 @@ fn wrapModuleFormat(t: *Transpiler, bodyJS: string, includeMainCall: bool) -> st
         }
         str.Write(&sb, bodyJS)
         if includeMainCall && t.cfg.autoRunMain && t.hasMainFn {
-            str.Write(&sb, "\nif (typeof main === \"function\") { main(); }\n")
+            str.Write(&sb, str.Concat("\nif (typeof main === \"function\") { main(", str.Concat(mainArgsExpr(t), "); }\n")))
         }
         str.Write(&sb, str.Concat("return { ", str.Concat(str.Join(cjsPairs, ", "), " };\n});\n")))
         res := str.String(sb)
@@ -2292,7 +2306,7 @@ fn wrapModuleFormat(t: *Transpiler, bodyJS: string, includeMainCall: bool) -> st
         }
         str.Write(&sb, bodyJS)
         if includeMainCall && t.cfg.autoRunMain && t.hasMainFn {
-            str.Write(&sb, "\nif (typeof main === \"function\") { main(); }\n")
+            str.Write(&sb, str.Concat("\nif (typeof main === \"function\") { main(", str.Concat(mainArgsExpr(t), "); }\n")))
         }
         if len(cjsPairs) > 0 {
             str.Write(&sb, str.Concat("\nif (typeof module !== \"undefined\" && module.exports) {\n  module.exports = { ", str.Concat(str.Join(cjsPairs, ", "), " };\n}\n")))
@@ -2308,7 +2322,7 @@ fn wrapModuleFormat(t: *Transpiler, bodyJS: string, includeMainCall: bool) -> st
         }
         str.Write(&sb, bodyJS)
         if includeMainCall && t.cfg.autoRunMain && t.hasMainFn {
-            str.Write(&sb, "\nif (typeof main === \"function\") { main(); }\n")
+            str.Write(&sb, str.Concat("\nif (typeof main === \"function\") { main(", str.Concat(mainArgsExpr(t), "); }\n")))
         }
         res := str.String(sb)
         str.Free(&sb)
@@ -2318,7 +2332,7 @@ fn wrapModuleFormat(t: *Transpiler, bodyJS: string, includeMainCall: bool) -> st
     // Default: "esm" (ECMAScript module)
     str.Write(&sb, bodyJS)
     if includeMainCall && t.cfg.autoRunMain && t.hasMainFn {
-        str.Write(&sb, "\nif (typeof main === \"function\") { main(); }\n")
+        str.Write(&sb, str.Concat("\nif (typeof main === \"function\") { main(", str.Concat(mainArgsExpr(t), "); }\n")))
     }
     if len(expSpecs) > 0 {
         str.Write(&sb, str.Concat("\nexport { ", str.Concat(str.Join(expSpecs, ", "), " };\n")))

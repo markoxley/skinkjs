@@ -555,3 +555,104 @@ fn main() {
 }
 
 
+
+// TestRuntimeShimsAndMainArgs exercises the Node.js-backed stdlib shims added
+// in 0.2.0 (std/io, std/sync, std/reflect, std/uuid, std/encrypt) plus the
+// fn main(args: []string) argv forwarding that the native compiler gained.
+pub fn TestRuntimeShimsAndMainArgs() {
+    tmpDir := "/tmp/skinkjs_test_shims"
+    os.System(str.Concat("rm -rf ", str.Concat(tmpDir, str.Concat(" && mkdir -p ", tmpDir))))
+
+    srcFile := str.Concat(tmpDir, "/shims.skink")
+    srcCode := `module main
+
+import "std/io"
+import "std/sets"
+import "std/uuid"
+import "std/encrypt"
+import "std/strconv"
+import "std/str"
+
+fn main(args: []string) {
+    println("argc:", len(args))
+
+    io.PrintLine("io:ok")
+    io.Print(strconv.Itoa(7))
+
+    s := sets.FromSet<int>(set{10, 20, 30, 20})
+    println("set_len:", s.Len())
+    println("set_has:", s.Has(20))
+    u := sets.Union(set{1, 2}, set{2, 3})
+    println("union_len:", u.Len())
+
+    id := uuid.NewV4()
+    println("uuid_ver:", id.Version())
+    println("uuid_len:", len(id.String()))
+    p, perr := uuid.Parse(id.String())
+    println("uuid_eq:", perr.message == "", p.Equal(id))
+
+    c := encrypt.NewAES("0123456789abcdef0123456789abcdef")
+    ct, e1 := c.Encrypt("hello shims", 11)
+    if e1.message != "" {
+        println("aes_err:", e1.message)
+        return
+    }
+    pt, e2 := c.Decrypt(ct.Data(), ct.Length())
+    if e2.message != "" {
+        println("aes_err:", e2.message)
+        return
+    }
+    println("aes_rt:", pt.Data())
+
+    ca := encrypt.NewAES("0123456789abcdef0123456789abcdef")
+    ct2, e3 := ca.EncryptAAD("aad msg", 7, "ctx", 3)
+    if e3.message != "" {
+        println("aad_err:", e3.message)
+        return
+    }
+    pt2, e4 := ca.DecryptAAD(ct2.Data(), ct2.Length(), "ctx", 3)
+    if e4.message != "" {
+        println("aad_err:", e4.message)
+        return
+    }
+    println("aad_rt:", pt2.Data())
+}
+`
+    wErr := fs.WriteAll(srcFile, srcCode)
+    testing.AssertEqualString("", wErr.message, "write shims.skink")
+
+    cfg := config.DefaultConfig()
+    cfg.entry = srcFile
+    cfg.format = "cjs"
+    cfg.outDir = tmpDir
+    cfg.outFile = "shims.cjs"
+
+    res, errs := transpiler.TranspileProgram(cfg, resolveTestSkinkHome())
+    if len(errs) > 0 {
+        for i := 0; i < len(errs); i = i + 1 {
+            println("transpile err:", errs[i])
+        }
+        testing.Errorf("shims TranspileProgram returned errors")
+        return
+    }
+
+    outJS := str.Concat(tmpDir, "/shims.cjs")
+    fs.WriteAll(outJS, res.units[0].jsCode)
+    testing.AssertTrue(str.Contains(res.units[0].jsCode, "main(os_Args())"), "fn main(args) emits argv forwarding")
+
+    nodeOut, rc := os.RunWithOutput(str.Concat("node ", str.Concat(outJS, " aa bb")))
+    testing.AssertEqualInt(0, rc, "shims.cjs runs in Node")
+    testing.AssertTrue(str.Contains(nodeOut, "argc:3"), "argv reaches main args (script + 2)")
+    testing.AssertTrue(str.Contains(nodeOut, "io:ok"), "io.PrintLine shim")
+    testing.AssertTrue(str.Contains(nodeOut, "io:ok7") || str.Contains(nodeOut, "io:ok\n7"), "io.Print shim")
+    testing.AssertTrue(str.Contains(nodeOut, "set_len:3"), "std/sets transpiles + dedups")
+    testing.AssertTrue(str.Contains(nodeOut, "set_has:true"), "sets Has via reflect shim")
+    testing.AssertTrue(str.Contains(nodeOut, "union_len:3"), "sets.Union")
+    testing.AssertTrue(str.Contains(nodeOut, "uuid_ver:4"), "uuid.NewV4 version nibble")
+    testing.AssertTrue(str.Contains(nodeOut, "uuid_len:36"), "uuid.String canonical form")
+    testing.AssertTrue(str.Contains(nodeOut, "uuid_eq:truetrue"), "uuid.Parse roundtrip + Equal")
+    testing.AssertTrue(str.Contains(nodeOut, "aes_rt:hello shims"), "encrypt AES-GCM roundtrip")
+    testing.AssertTrue(str.Contains(nodeOut, "aad_rt:aad msg"), "encrypt AES-GCM AAD roundtrip")
+
+    os.System(str.Concat("rm -rf ", tmpDir))
+}
